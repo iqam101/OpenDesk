@@ -1,0 +1,57 @@
+# Builds OpenDesk.exe and publishes it as a GitHub Release when a version tag
+# is pushed. Installed copies of OpenDesk check this repository's latest
+# release and update themselves from it.
+#
+#   git tag v2.0.1
+#   git push origin v2.0.1
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set version and update repository from the tag
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          if ($version -notmatch '^\d+(\.\d+)*$') { throw "Tag must look like v1.2.3" }
+          $src = Get-Content server.py -Raw
+          $src = $src -replace '(?m)^VERSION = ".*"', "VERSION = `"$version`""
+          $src = $src -replace '"OPENDESK_UPDATE_REPO", ".*?"', "`"OPENDESK_UPDATE_REPO`", `"${{ github.repository }}`""
+          Set-Content server.py $src -NoNewline -Encoding utf8
+          Select-String -Path server.py -Pattern '^VERSION = |OPENDESK_UPDATE_REPO'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Build OpenDesk.exe
+        run: pyinstaller --noconfirm OpenDesk.spec
+
+      - name: Checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash dist/OpenDesk.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  OpenDesk.exe" | Set-Content dist/OpenDesk.exe.sha256 -NoNewline -Encoding ascii
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release create "${{ github.ref_name }}" dist/OpenDesk.exe dist/OpenDesk.exe.sha256 `
+            --title "OpenDesk ${{ github.ref_name }}" --generate-notes
